@@ -4,6 +4,16 @@
    vpx = alpha*(vpx_old + dt*a) + (1-alpha)*v_grid
  La posizione e' advettata con la velocita' di griglia (PIC), piu' stabile.
  Occhio a non abbassare troppo alpha. Diventa molto dissipativo. Usalo con alpha = 0.95/0.96
+
+ optim_par_corr_7: after the Lagrangian update Ap_L = Ap * exp(div(v) * dt)
+ the particle depth is projected on the grid and blended with the
+ Lagrangian one (height_from_grid_area):
+   hp_L = Mp / (rho * Ap_L)
+   hv_i = sum_p N_i(x_p) Mp / (rho * sum_p N_i(x_p) Ap_L),  hp_S = sum_i N_i(x_p) hv_i
+   hp   = beta * hp_L + (1 - beta) * hp_S,                   Ap   = Mp / (rho * hp)
+ beta = 1: Lagrangian update only (as optim_par_corr); beta = 0: projection only.
+ Previous version, kept commented (height_from_grid): no Lagrangian update,
+   hv_i = sum_p N_i(x_p) Mp / (rho * M_i),   M_i = int N_i dA  (build_mass)
  */
 
 
@@ -140,7 +150,7 @@ cdf::timer::timer_t my_tymer{};
 
 int main ()
 {
-  const std::string filename="../data/dambreak/DATA.json";
+  const std::string filename="./data/mudflow/DATA.json";
   DATA data (filename.data());
 
   nlohmann::json j;
@@ -171,7 +181,7 @@ int main ()
   // --- Riporta le particelle dentro i confini --------------------------------
   double xmax = grid.hx() * grid.num_cols();
   double ymax = grid.hy() * grid.num_rows();
-  double tol  = 0.1;
+  double tol  = 0.05;
   for (size_t ip = 0; ip < num_particles; ++ip) {
     if (std::abs(ptcls.x[ip]-xmax) < tol/2 || ptcls.x[ip] > xmax) ptcls.x[ip] = xmax - tol;
     if (ptcls.x[ip] < 0.)                                          ptcls.x[ip] = 0.;
@@ -180,6 +190,9 @@ int main ()
   }
 
   ptcls.init_particle_mesh ();
+
+  // M_i = int N_i dA, used to reconstruct the depth from the grid mass
+  ptcls.build_mass ();
 
   // --- Azzeramento proprieta' di lavoro --------------------------------------
   for (idx_t ip = 0; ip < num_particles; ++ip) {
@@ -213,8 +226,12 @@ int main ()
 
   // Peso del blend FLIP/PIC: 1.0 = FLIP puro (poco dissipativo, piu' rumoroso),
   // 0.0 = PIC puro - occhio che è molto disspativo
-  const double flip_alpha = 0.7;
+  const double flip_alpha = 0.95;
   // const double flip_alpha2 = 0.5;
+  // Blend of the particle depth (height_from_grid and height_from_grid_area):
+  // 1.0 = Lagrangian update only (as optim_par_corr), 0.0 = projected depth only
+  const double h_blend_beta = 0 ;// se =1 non ho proiezione
+  std::vector<double> hp_lagr (num_particles, 0.0);  // Lagrangian depth, used by the blend
   const double cfl = 0.09;
   const double eps=1e-10;
 
@@ -241,6 +258,8 @@ int main ()
     {"Ftot_vx",  std::vector<double>(grid.num_global_nodes (), 0.0)},
     {"Ftot_vy",  std::vector<double>(grid.num_global_nodes (), 0.0)},
     {"HV",       std::vector<double>(grid.num_global_nodes (), 0.0)},
+    {"hv",       std::vector<double>(grid.num_global_nodes (), 0.0)},  // depth reconstructed on the grid
+    {"Av",       std::vector<double>(grid.num_global_nodes (), 0.0)},  // sum_p N_i(x_p) Ap
     {"FPxv",     std::vector<double>(grid.num_global_nodes (), 0.0)},
     {"FPyv",     std::vector<double>(grid.num_global_nodes (), 0.0)},
     {"vvxL",     std::vector<double>(grid.num_global_nodes (), 0.0)},
@@ -257,6 +276,82 @@ int main ()
   vars["Z"]    = data.Z;
   // vars["dZdx"] = data.dZdx;
   // vars["dZdy"] = data.dZdy;
+
+  // Depth from the grid mass, blended with the Lagrangian depth.
+  // Requires ptcl_to_grd up to date with the current positions (call
+  // init_particle_mesh first) and build_mass.
+  //   hp_L = Mp / (rho * Ap)        (Ap already updated with exp(div(v) dt))
+  //   hv_i = sum_p N_i(x_p) Mp / (rho * M_i),  hp_S = sum_i N_i(x_p) hv_i
+  //   hp   = beta * hp_L + (1 - beta) * hp_S,  Ap = Mp / (rho * hp)
+  // beta = 0: projected depth only. Since hp_S depends only on the positions,
+  // for 0 < beta < 1 the blend relaxes hp towards hp_S with time constant
+  // tau = beta * dt / (1 - beta): it filters the fast oscillations of hp_S,
+  // not its slow value.
+  auto height_from_grid = [&] () {
+    auto & Ap = ptcls.dprops.at ("Ap");
+    auto & hp = ptcls.dprops.at ("hp");
+    auto & Mp = ptcls.dprops.at ("Mp");
+
+    // Lagrangian depth, from the area updated with div(v)
+    transform (policy, Mp.begin (), Mp.end (), Ap.begin (), hp_lagr.begin (),
+               [&] (double m, double a) { return m / (data.rho * a); });
+
+    // projected depth hp_S, stored in hp
+    vars["hv"].assign (vars["hv"].size (), 0.0);
+    ptcls.p2g (vars, {"Mp"}, {"hv"}, true);  // apply_mass = true divides by M_i
+    transform (policy, vars["hv"].begin (), vars["hv"].end (), vars["hv"].begin (),
+               [&] (double m) { return m / data.rho; });
+
+    hp.assign (ptcls.num_particles, 0.0);  // g2p accumulates
+    ptcls.g2p (vars, {"hv"}, {"hp"});
+
+    // blend, then keep Ap consistent with hp (Vp = Mp / rho stays constant)
+    range<idx_t> rng_p (0, ptcls.num_particles);
+    for_each (policy, rng_p.begin (), rng_p.end (), [&] (idx_t ip) {
+      hp[ip] = h_blend_beta * hp_lagr[ip] + (1.0 - h_blend_beta) * hp[ip];
+      Ap[ip] = Mp[ip] / (data.rho * hp[ip]);
+    });
+  };
+
+  // Alternative: same particle quadrature in numerator and denominator,
+  // blended with the Lagrangian depth.
+  //   hp_L = Mp / (rho * Ap)
+  //   hv_i = sum_p N_i(x_p) Mp / (rho * sum_p N_i(x_p) Ap),  hp_S = sum_i N_i(x_p) hv_i
+  //   hp   = beta * hp_L + (1 - beta) * hp_S,                 Ap   = Mp / (rho * hp)
+  // hv_i is an average of the particle depths Mp/(rho Ap) weighted with N_i Ap:
+  // exact for a uniform depth, also on the boundary dofs. Ap must already
+  // contain the compression of the step (Lagrangian update), otherwise the
+  // depth never changes. Requires ptcl_to_grd up to date.
+  auto height_from_grid_area = [&] () {
+    auto & Ap = ptcls.dprops.at ("Ap");
+    auto & hp = ptcls.dprops.at ("hp");
+    auto & Mp = ptcls.dprops.at ("Mp");
+
+    // Lagrangian depth, from the area updated with div(v)
+    transform (policy, Mp.begin (), Mp.end (), Ap.begin (), hp_lagr.begin (),
+               [&] (double m, double a) { return m / (data.rho * a); });
+
+    // projected depth hp_S, stored in hp
+    vars["hv"].assign (vars["hv"].size (), 0.0);
+    vars["Av"].assign (vars["Av"].size (), 0.0);
+    ptcls.p2g (vars, {"Mp", "Ap"}, {"hv", "Av"});
+    transform (policy, vars["hv"].begin (), vars["hv"].end (), vars["Av"].begin (),
+               vars["hv"].begin (),
+               [&] (double m, double a) { return a > eps ? m / (data.rho * a) : 0.0; });
+
+    hp.assign (ptcls.num_particles, 0.0);  // g2p accumulates
+    ptcls.g2p (vars, {"hv"}, {"hp"});
+
+    // blend, then keep Ap consistent with hp (Vp = Mp / rho stays constant)
+    range<idx_t> rng_p (0, ptcls.num_particles);
+    for_each (policy, rng_p.begin (), rng_p.end (), [&] (idx_t ip) {
+      hp[ip] = h_blend_beta * hp_lagr[ip] + (1.0 - h_blend_beta) * hp[ip];
+      Ap[ip] = Mp[ip] / (data.rho * hp[ip]);
+    });
+  };
+
+  // initial depth: same reconstruction, so that the first force uses it too
+  // height_from_grid ();
 
   //my_tymer.tic ("g2p");
   ptcls.g2p (vars, {"Z"}, {"Zp"});
@@ -284,26 +379,18 @@ int main ()
 
   int it = 0;
   const double save_interval_s = 0.25;
-  const double save_time_eps = 1.e-4;
+  //const double save_time_eps = 1.e-4;
   double next_save_time = 0.0;
-  auto format_save_time = [] (double time_value) {
-    std::string s = std::to_string (time_value);
-    // Rimuove le cifre decimali di troppo
-    while (!s.empty() && s.back() == '0')
-      s.pop_back ();
-    if (!s.empty() && s.back() == '.')
-      s.pop_back ();
-    return s.empty() ? std::string{"0"} : s;
-  };
-
-
-
+  
+  // Serve per avere il valore esatto dell'istante temporale salvato nei csv, non quello arrotondato nel nome
+  // std::ofstream times_file ("times.txt", std::ios::trunc);
+  // times_file.precision (16);
 
 
   grid.vtk_export("GRID_forZ.vts", {{"Z", vars.at("Z")}});
   dt = 1.0e-5;
 
-  while (t < 4.0) // data.T
+  while (t < data.T) // data.T
     {
 
       //my_tymer.tic ("update dt");
@@ -337,9 +424,9 @@ std::cout<<"iteraz: "<<it<<", num_dof_y  "<<grid.num_dof_y()<<" num_dof_x: "<<gr
 
       // ----- output csv ------------------------------------------------------
       //my_tymer.tic ("save csv");
-      if (t + save_time_eps >= next_save_time)
+      if (t + 0.5 * dt >= next_save_time)
         {
-          std::string filename = "nc_particles_" + format_save_time (next_save_time) + "s.csv";
+          std::string filename = "nc_particles_" + std::to_string (std::lround (next_save_time * 1000)) + "ms.csv";
     #ifdef USE_COMPRESSION
           filename = filename + ".gz";
     #endif
@@ -356,19 +443,18 @@ std::cout<<"iteraz: "<<it<<", num_dof_y  "<<grid.num_dof_y()<<" num_dof_x: "<<gr
 #else
           OF.close ();
 #endif
+          //Da decommentare per salvare il file times.txt
+          // times_file << std::lround (next_save_time * 1000) << " " << t << std::endl;
           next_save_time += save_interval_s;
         }
       ++it;
-      // std::ofstream ft("times.txt", std::ios::app);  // append
-      // ft << std::setprecision(16) << (it-1) << " " << t << "\n";
-      // ft.close();
 
 
       //my_tymer.toc ("save csv");
 
       // (0) CONNETTIVITA' ------------------------------------------------------
       //my_tymer.tic ("reorder");
-      ptcls.init_particle_mesh ();
+      // ptcls.init_particle_mesh ();
       //my_tymer.toc ("reorder");
 
       // azzeramento campi di griglia
@@ -514,9 +600,9 @@ std::cout<<"iteraz: "<<it<<", num_dof_y  "<<grid.num_dof_y()<<" num_dof_x: "<<gr
 
 
       // posizione: advezione con la velocita' di griglia (PIC)
-      transform (policy, ptcls.x.begin (), ptcls.x.end (), ptcls.dprops["vpxL"].begin (),
+      transform (policy, ptcls.x.begin (), ptcls.x.end (), ptcls.dprops["vpx"].begin (),
                  ptcls.x.begin (), [=] (double x, double v) { return x + dt * v; });
-      transform (policy, ptcls.y.begin (), ptcls.y.end (), ptcls.dprops["vpyL"].begin (),
+      transform (policy, ptcls.y.begin (), ptcls.y.end (), ptcls.dprops["vpy"].begin (),
                  ptcls.y.begin (), [=] (double y, double v) { return y + dt * v; });
 
       // Mantieni le particelle dentro i confini
@@ -555,6 +641,13 @@ std::cout<<"iteraz: "<<it<<", num_dof_y  "<<grid.num_dof_y()<<" num_dof_x: "<<gr
 
 
       //my_tymer.tic ("step 7");
+      // optim_par_corr_7, current version:
+      //   1. Lagrangian update Ap <- Ap * exp(div(v) dt)   (as in optim_par_corr)
+      //   2. projection of the depth and blend with the Lagrangian depth,
+      //      Ap = Mp / (rho hp)                            (height_from_grid_area)
+      // Previous version (kept for comparison):
+      //   height_from_grid: no Lagrangian update, grid mass divided by M_i.
+
       // div(v) = dvx/dx + dvy/dy
       transform (policy, ptcls.dprops["vpx_dx"].begin (), ptcls.dprops["vpx_dx"].end (),
                  ptcls.dprops["vpy_dy"].begin (), div_vp.begin (), std::plus<double> ());
@@ -588,15 +681,22 @@ std::cout<<"iteraz: "<<it<<", num_dof_y  "<<grid.num_dof_y()<<" num_dof_x: "<<gr
 
 
       // Clamp di Ap a un minimo fisico
-      const double Ap0 = 1e-10;
+      const double Ap0 = 3e-5;
       transform (policy, ptcls.dprops["Ap"].begin(), ptcls.dprops["Ap"].end(),
                  ptcls.dprops["Ap"].begin(),
                  [Ap0](double a) { return std::max(a, Ap0); });
 
-      // hp = Mp / (rho * Ap)
-      transform (policy, ptcls.dprops["Mp"].begin(), ptcls.dprops["Mp"].end(),
-                 ptcls.dprops["Ap"].begin(), ptcls.dprops["hp"].begin(),
-                 [&](double m, double a) { return m / (data.rho * a); });
+      // hp = Mp / (rho * Ap): now done inside height_from_grid_area, after
+      // the reconstruction
+      // transform (policy, ptcls.dprops["Mp"].begin(), ptcls.dprops["Mp"].end(),
+      //            ptcls.dprops["Ap"].begin(), ptcls.dprops["hp"].begin(),
+      //            [&](double m, double a) { return m / (data.rho * a); });
+
+      // Depth reconstruction at the new positions: the particles moved in
+      // step (6), so the connectivity is rebuilt first.
+      ptcls.init_particle_mesh ();
+      //height_from_grid_area ();
+      height_from_grid ();  // grid mass / M_i, blended with the Lagrangian depth
 
       // quantita' di moto particelle aggiornata
       transform (policy, ptcls.dprops["vpx"].begin (), ptcls.dprops["vpx"].end (),
@@ -643,7 +743,7 @@ std::cout<<"iteraz: "<<it<<", num_dof_y  "<<grid.num_dof_y()<<" num_dof_x: "<<gr
 
   //my_tymer.print_report ();
 
-  std::string filename2 = "nc_particles_4s.csv";
+  std::string filename2 = "nc_particles_final_instant.csv";
   std::ofstream OF (filename2.c_str ());
   ptcls.print<particles_t::output_format::csv>(OF);
 

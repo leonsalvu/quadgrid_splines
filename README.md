@@ -9,9 +9,8 @@ Run the matlab initialization script of the chosen test case before running.
 
 In there you can set the particle disposition and select the degree and regualrity of the basis functions.
 
-Then you will have to modify one line of the main file (main/optim_par_corr.cpp) to read the json file from the chosen test case directory. 
+You will also have to modify one line of the main file (main/optim_par_corr.cpp) to read the json file from the chosen test case directory. 
 
+Compile with: "make" in the directory /main
 
-
-Compile with make in the directory /main
-Launch with make run
+Launch with: "make run"
