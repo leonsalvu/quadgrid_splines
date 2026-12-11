@@ -8,10 +8,8 @@ TARGET := optim_par_corr
 SRC := $(TARGET).cpp $(COMMON_SRC)
 OBJ := $(SRC:.cpp=.o)
 
-# Other mains, built with `make <name>` (one target per file <name>.cpp)
-EXTRA_TARGETS := optim_par_corr_new debug_front
 
-INCLUDES := -I. -I../include -I../cdf_timer/src -I../json/ 
+INCLUDES := -I. -I../include -I../cdf_timer/src -I../json/
 CXXFLAGS ?= -std=c++20 -O3 # -DJSON_DIAGNOSTICS=1"
 LDFLAGS ?=
 LDLIBS ?=
@@ -63,7 +61,7 @@ run: $(TARGET)
 	./$(TARGET)
 
 clean:
-	rm -f $(TARGET) $(OBJ) $(EXTRA_TARGETS) $(EXTRA_TARGETS:=.o)
+	rm -f $(TARGET) $(OBJ)
 
 distclean: clean
 
