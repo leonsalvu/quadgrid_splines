@@ -7,7 +7,7 @@ close all;
 % Snapshot files are expected as: nc_particles_<time>s.csv
 % -------------------------------------------------------------------------
 
-folder1 = '/home/leonsalvu/Tesi/quadgrid/MPM_Splines';
+folder1 = '/home/leonsalvu/Tesi/quadgrid_splines/main';
 
 pattern = 'nc_particles_*.csv';
 

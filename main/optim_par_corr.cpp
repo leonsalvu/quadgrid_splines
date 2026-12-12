@@ -150,7 +150,7 @@ cdf::timer::timer_t my_tymer{};
 
 int main ()
 {
-  const std::string filename="./data/mudflow/DATA.json";
+  const std::string filename="../data/mudflow/DATA.json";
   DATA data (filename.data());
 
   nlohmann::json j;
