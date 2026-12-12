@@ -289,10 +289,89 @@ double
 quadgrid_t<T>::cell_t::shg (double x, double y, idx_t idir, idx_t inode) const {
   
     return quadgrid_t::shg (x, y, idir, inode, col_idx (), row_idx (),
-    grid_properties.px, grid_properties.py, grid_properties.rx, grid_properties.ry, 
+    grid_properties.px, grid_properties.py, grid_properties.rx, grid_properties.ry,
     grid_properties.knot_vect_x, grid_properties.knot_vect_y);
-  
+
 };
+
+
+// In the functions below the local node numbering is the same as in
+// gt, shp and shg: inode = c1 * (py + 1) + r1, where c1 = 0..px and r1 = 0..py
+// are the positions of the node in the cell along x and y.
+
+template <class T>
+void
+quadgrid_t<T>::cell_t::gt_all (std::vector<idx_t> & idx) const {
+
+  const idx_t px = grid_properties.px;
+  const idx_t py = grid_properties.py;
+
+  // row and column of the first dof of the cell
+  const idx_t first_row = cell2span (row_idx (), py, grid_properties.ry) - py;
+  const idx_t first_col = cell2span (col_idx (), px, grid_properties.rx) - px;
+
+  for (idx_t c1 = 0; c1 <= px; ++c1)
+    for (idx_t r1 = 0; r1 <= py; ++r1)
+      idx[c1 * (py + 1) + r1] =
+        quadgrid_t::sub2gind (first_row + r1, first_col + c1, grid_properties.num_dof_y);
+}
+
+
+template <class T>
+void
+quadgrid_t<T>::cell_t::shp_all (double x, double y, std::vector<double> & N) const {
+
+  const idx_t px = grid_properties.px;
+  const idx_t py = grid_properties.py;
+
+  // local knot vectors of the first basis function of the cell along x and y;
+  // the one of the function c1 (or r1) starts c1 (or r1) knots later
+  const auto knots_x = grid_properties.knot_vect_x.cbegin ()
+    + cell2span (col_idx (), px, grid_properties.rx) - px;
+  const auto knots_y = grid_properties.knot_vect_y.cbegin ()
+    + cell2span (row_idx (), py, grid_properties.ry) - py;
+
+  std::vector<double> By (py + 1);
+  for (idx_t r1 = 0; r1 <= py; ++r1)
+    By[r1] = bspline::onebasisfun (y, py, knots_y + r1, knots_y + r1 + py + 2);
+
+  for (idx_t c1 = 0; c1 <= px; ++c1) {
+    const double Bx = bspline::onebasisfun (x, px, knots_x + c1, knots_x + c1 + px + 2);
+    for (idx_t r1 = 0; r1 <= py; ++r1)
+      N[c1 * (py + 1) + r1] = Bx * By[r1];
+  }
+}
+
+
+template <class T>
+void
+quadgrid_t<T>::cell_t::shg_all (double x, double y,
+                                std::vector<double> & Nx, std::vector<double> & Ny) const {
+
+  const idx_t px = grid_properties.px;
+  const idx_t py = grid_properties.py;
+
+  // local knot vectors, as in shp_all
+  const auto knots_x = grid_properties.knot_vect_x.cbegin ()
+    + cell2span (col_idx (), px, grid_properties.rx) - px;
+  const auto knots_y = grid_properties.knot_vect_y.cbegin ()
+    + cell2span (row_idx (), py, grid_properties.ry) - py;
+
+  std::vector<double> By (py + 1), dBy (py + 1);
+  for (idx_t r1 = 0; r1 <= py; ++r1) {
+    By[r1]  = bspline::onebasisfun (y, py, knots_y + r1, knots_y + r1 + py + 2);
+    dBy[r1] = bspline::onebasisfunder (y, py, knots_y + r1, knots_y + r1 + py + 2);
+  }
+
+  for (idx_t c1 = 0; c1 <= px; ++c1) {
+    const double Bx  = bspline::onebasisfun (x, px, knots_x + c1, knots_x + c1 + px + 2);
+    const double dBx = bspline::onebasisfunder (x, px, knots_x + c1, knots_x + c1 + px + 2);
+    for (idx_t r1 = 0; r1 <= py; ++r1) {
+      Nx[c1 * (py + 1) + r1] = dBx * By[r1];
+      Ny[c1 * (py + 1) + r1] = Bx * dBy[r1];
+    }
+  }
+}
 
 
 

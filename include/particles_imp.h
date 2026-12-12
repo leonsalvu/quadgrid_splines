@@ -24,21 +24,31 @@ particles_t::p2g
  bool apply_mass) const {
 
   using idx_t = quadgrid_t<std::vector<double>>::idx_t;
-  double N = 0.0, xx = 0.0, yy = 0.0;
+  const std::size_t nvars = std::size (gvarnames);
+  const idx_t nodes_per_cell = grid.nodes_per_cell ();
 
+  // Fields to be mapped, looked up by name only once
+  std::vector<std::vector<double> *> gvar (nvars);
+  std::vector<std::vector<double> const *> dprop (nvars);
+  for (std::size_t ivar = 0; ivar < nvars; ++ivar) {
+    gvar[ivar] = &vars.at (getkey (gvarnames, ivar));
+    dprop[ivar] = &dprops.at (getkey (pvarnames, ivar));
+  }
 
-  for (std::size_t ivar = 0; ivar < std::size(gvarnames); ++ivar) {
-    auto & gvar = vars.at (getkey(gvarnames, ivar));
-    auto const & dprop = dprops.at (getkey(pvarnames, ivar));
+  std::vector<double> N (nodes_per_cell);    // basis functions in the particle position
+  std::vector<idx_t> inode_glob (nodes_per_cell);  // global indices of the cell nodes
 
-    for (idx_t ip = 0; ip < this->num_particles; ++ip) {
-      xx = x[ip];
-      yy = y[ip];
-      auto icell = grid[ptcl_to_grd[ip]];
-      for (idx_t inode = 0; inode < grid.nodes_per_cell(); ++inode) {
-        N = icell.shp(xx, yy, inode) * dprop[ip];
-	gvar[icell.gt(inode)] += N;
-      }
+  for (idx_t ip = 0; ip < this->num_particles; ++ip) {
+    auto icell = grid[ptcl_to_grd[ip]];
+    icell.shp_all (x[ip], y[ip], N);
+    icell.gt_all (inode_glob);
+
+    // N and inode_glob do not depend on the field
+    for (std::size_t ivar = 0; ivar < nvars; ++ivar) {
+      auto & gv = *gvar[ivar];
+      const double pv = (*dprop[ivar])[ip];
+      for (idx_t inode = 0; inode < nodes_per_cell; ++inode)
+        gv[inode_glob[inode]] += N[inode] * pv;
     }
   }
 
@@ -81,25 +91,34 @@ particles_t::p2gd
  bool apply_mass) const {
 
   using idx_t = quadgrid_t<std::vector<double>>::idx_t;
-  double xx = 0.0, yy = 0.0, Nx = 0.0, Ny = 0.0;
+  const std::size_t nvars = std::size (gvarnames);
+  const idx_t nodes_per_cell = grid.nodes_per_cell ();
 
-  for (std::size_t ivar = 0; ivar < std::size (gvarnames); ++ivar) {
-    auto & gvar = vars.at(getkey(gvarnames, ivar));
-    auto const & dpropx = dprops.at (getkey(pxvarnames, ivar));
-    auto const & dpropy = dprops.at (getkey(pyvarnames, ivar));
-    auto const & dproparea = dprops.at (area);
+  // Fields to be mapped, looked up by name only once
+  std::vector<std::vector<double> *> gvar (nvars);
+  std::vector<std::vector<double> const *> dpropx (nvars), dpropy (nvars);
+  for (std::size_t ivar = 0; ivar < nvars; ++ivar) {
+    gvar[ivar] = &vars.at (getkey (gvarnames, ivar));
+    dpropx[ivar] = &dprops.at (getkey (pxvarnames, ivar));
+    dpropy[ivar] = &dprops.at (getkey (pyvarnames, ivar));
+  }
+  auto const & dproparea = dprops.at (area);
 
-    for (idx_t ip = 0; ip < this->num_particles; ++ip) {
-      xx = x[ip];
-      yy = y[ip];
-      auto icell = grid[ptcl_to_grd[ip]];
-      for (idx_t inode = 0; inode < grid.nodes_per_cell(); ++inode) {
-        Nx = icell.shg (xx, yy, 0, inode);
-        Ny = icell.shg (xx, yy, 1, inode);
-        gvar[icell.gt(inode)] += (Nx * dpropx[ip] + Ny * dpropy[ip]) * dproparea[ip];
-      }
+  std::vector<double> Nx (nodes_per_cell), Ny (nodes_per_cell);  // basis function gradients in the particle position
+  std::vector<idx_t> inode_glob (nodes_per_cell);  // global indices of the cell nodes
+
+  for (idx_t ip = 0; ip < this->num_particles; ++ip) {
+    auto icell = grid[ptcl_to_grd[ip]];
+    icell.shg_all (x[ip], y[ip], Nx, Ny);
+    icell.gt_all (inode_glob);
+
+    for (std::size_t ivar = 0; ivar < nvars; ++ivar) {
+      auto & gv = *gvar[ivar];
+      const double pvx = (*dpropx[ivar])[ip];
+      const double pvy = (*dpropy[ivar])[ip];
+      for (idx_t inode = 0; inode < nodes_per_cell; ++inode)
+        gv[inode_glob[inode]] += (Nx[inode] * pvx + Ny[inode] * pvy) * dproparea[ip];
     }
-
   }
 
   if (apply_mass) {
@@ -184,35 +203,46 @@ particles_t::g2p
     std::cerr << "Mass matrix has wrong size, call build_mass ()" << std::endl;
 
   using idx_t = particles_t::idx_t;
-  double N = 0.0, xx = 0.0, yy = 0.0;
+  const std::size_t nvars = std::size (gvarnames);
+  const idx_t nodes_per_cell = grid.nodes_per_cell ();
 
-  for (std::size_t ivar = 0; ivar < std::size (gvarnames); ++ivar) {
-    auto & dprop = dprops.at (getkey (pvarnames, ivar));
-    auto const & gvar = vars.at (getkey (gvarnames, ivar));
-    
-    idx_t nodes_per_cell=grid.nodes_per_cell();
-    for (idx_t ip = 0; ip < this->num_particles; ++ip) {
-      xx = x[ip];
-      yy = y[ip];
-      auto icell = grid[ptcl_to_grd[ip]];
-      for (idx_t inode = 0; inode < nodes_per_cell; ++inode) {
-    	N = apply_mass ?
-          icell.shp(xx, yy, inode) * M[icell.gt(inode)] :
-          icell.shp(xx, yy, inode);
-        dprop[ip]      += N * gvar[icell.gt(inode)];
-      }
-    }
-
-    // To use it one should add more input fields for BSplines
-    // g2p_helper_t helper (x.begin (), y.begin (),
-    // 			 gvar.cbegin (), ptcl_to_grd.cbegin (),
-    // 			 grid.num_rows (),grid.num_cols(), grid.hx (), grid.hy (),
-    // 			 dprop.begin (), grid.nodes_per_cell());
-    
-    // range rng (0, this->num_particles);
-    // std::for_each (rng.begin (), rng.end (), helper);
-    
+  // Fields to be mapped, looked up by name only once
+  std::vector<std::vector<double> const *> gvar (nvars);
+  std::vector<std::vector<double> *> dprop (nvars);
+  for (std::size_t ivar = 0; ivar < nvars; ++ivar) {
+    gvar[ivar] = &vars.at (getkey (gvarnames, ivar));
+    dprop[ivar] = &dprops.at (getkey (pvarnames, ivar));
   }
+
+  std::vector<double> N (nodes_per_cell);    // basis functions in the particle position
+  std::vector<idx_t> inode_glob (nodes_per_cell);  // global indices of the cell nodes
+
+  for (idx_t ip = 0; ip < this->num_particles; ++ip) {
+    auto icell = grid[ptcl_to_grd[ip]];
+    icell.shp_all (x[ip], y[ip], N);
+    icell.gt_all (inode_glob);
+
+    if (apply_mass)
+      for (idx_t inode = 0; inode < nodes_per_cell; ++inode)
+        N[inode] *= M[inode_glob[inode]];
+
+    for (std::size_t ivar = 0; ivar < nvars; ++ivar) {
+      auto const & gv = *gvar[ivar];
+      double pv = (*dprop[ivar])[ip];  // g2p accumulates on the current value
+      for (idx_t inode = 0; inode < nodes_per_cell; ++inode)
+        pv += N[inode] * gv[inode_glob[inode]];
+      (*dprop[ivar])[ip] = pv;
+    }
+  }
+
+  // To use it (once per field) one should add more input fields for BSplines
+  // g2p_helper_t helper (x.begin (), y.begin (),
+  // 			 gvar.cbegin (), ptcl_to_grd.cbegin (),
+  // 			 grid.num_rows (),grid.num_cols(), grid.hx (), grid.hy (),
+  // 			 dprop.begin (), grid.nodes_per_cell());
+
+  // range rng (0, this->num_particles);
+  // std::for_each (rng.begin (), rng.end (), helper);
 }
 
 template<typename str>
@@ -288,40 +318,53 @@ particles_t::g2pd
     std::cerr << "Mass matrix has wrong size, call build_mass ()" << std::endl;
 
   using idx_t = quadgrid_t<std::vector<double>>::idx_t;
-  double Nx = 0.0, Ny = 0.0, xx = 0.0, yy = 0.0;
+  const std::size_t nvars = std::size (gvarnames);
+  const idx_t nodes_per_cell = grid.nodes_per_cell ();
 
-  for (std::size_t ivar = 0; ivar < std::size (gvarnames); ++ivar) {
-    auto const & gvar = vars.at (getkey (gvarnames, ivar));
-    auto & dpropx = dprops.at (getkey (pxvarnames, ivar));
-    auto & dpropy = dprops.at (getkey (pyvarnames, ivar));
-
-
-    idx_t nodes_per_cell = grid.nodes_per_cell();
-    for (idx_t ip = 0; ip < this->num_particles; ++ip) {
-      xx = x[ip];
-      yy = y[ip];
-      auto icell = grid[ptcl_to_grd[ip]];
-      for (idx_t inode = 0; inode < nodes_per_cell; ++inode) {
-        Nx = apply_mass ?
-          icell.shg(xx, yy, 0, inode) * M[icell.gt(inode)] :
-          icell.shg(xx, yy, 0, inode);
-        Ny = apply_mass ?
-          icell.shg(xx, yy, 1, inode) * M[icell.gt(inode)] :
-          icell.shg(xx, yy, 1, inode);
-        dpropx[ip] += Nx * gvar[icell.gt(inode)];
-        dpropy[ip] += Ny * gvar[icell.gt(inode)];
-      }
-    }
-
-    // g2pd_helper_t helper (x.begin (), y.begin (),
-    // 			 gvar.cbegin (), ptcl_to_grd.cbegin (),
-    // 			 grid.num_rows (), grid.num_cols(), grid.hx (), grid.hy (),
-    // 			 dpropx.begin (), dpropy.begin (), grid.nodes_per_cell());
-     
-    // range rng (0, this->num_particles);
-    // std::for_each (rng.begin (), rng.end (), helper);
-
+  // Fields to be mapped, looked up by name only once
+  std::vector<std::vector<double> const *> gvar (nvars);
+  std::vector<std::vector<double> *> dpropx (nvars), dpropy (nvars);
+  for (std::size_t ivar = 0; ivar < nvars; ++ivar) {
+    gvar[ivar] = &vars.at (getkey (gvarnames, ivar));
+    dpropx[ivar] = &dprops.at (getkey (pxvarnames, ivar));
+    dpropy[ivar] = &dprops.at (getkey (pyvarnames, ivar));
   }
+
+  std::vector<double> Nx (nodes_per_cell), Ny (nodes_per_cell);  // basis function gradients in the particle position
+  std::vector<idx_t> inode_glob (nodes_per_cell);  // global indices of the cell nodes
+
+  for (idx_t ip = 0; ip < this->num_particles; ++ip) {
+    auto icell = grid[ptcl_to_grd[ip]];
+    icell.shg_all (x[ip], y[ip], Nx, Ny);
+    icell.gt_all (inode_glob);
+
+    if (apply_mass)
+      for (idx_t inode = 0; inode < nodes_per_cell; ++inode) {
+        Nx[inode] *= M[inode_glob[inode]];
+        Ny[inode] *= M[inode_glob[inode]];
+      }
+
+    for (std::size_t ivar = 0; ivar < nvars; ++ivar) {
+      auto const & gv = *gvar[ivar];
+      double pvx = (*dpropx[ivar])[ip];  // g2pd accumulates on the current values
+      double pvy = (*dpropy[ivar])[ip];
+      for (idx_t inode = 0; inode < nodes_per_cell; ++inode) {
+        pvx += Nx[inode] * gv[inode_glob[inode]];
+        pvy += Ny[inode] * gv[inode_glob[inode]];
+      }
+      (*dpropx[ivar])[ip] = pvx;
+      (*dpropy[ivar])[ip] = pvy;
+    }
+  }
+
+  // To use it once per field
+  // g2pd_helper_t helper (x.begin (), y.begin (),
+  // 			 gvar.cbegin (), ptcl_to_grd.cbegin (),
+  // 			 grid.num_rows (), grid.num_cols(), grid.hx (), grid.hy (),
+  // 			 dpropx.begin (), dpropy.begin (), grid.nodes_per_cell());
+
+  // range rng (0, this->num_particles);
+  // std::for_each (rng.begin (), rng.end (), helper);
 }
 
 template<>

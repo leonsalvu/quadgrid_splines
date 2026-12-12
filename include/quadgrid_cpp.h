@@ -442,6 +442,32 @@ return std::nan("");
     double
     shg (double x, double y, idx_t idir, idx_t inode) const;
 
+    //! @brief Global indices of all the nodes of the cell.
+
+    //! Same as `idx[inode] = gt (inode)` for each inode.
+    //! @param idx output, must have size nodes_per_cell ().
+    void
+    gt_all (std::vector<idx_t> & idx) const;
+
+    //! @brief Values in (x, y) of all the basis functions of the cell.
+
+    //! Same as `N[inode] = shp (x, y, inode)` for each inode, but each 1D
+    //! B-spline is evaluated only once.
+    //! @param N output, must have size nodes_per_cell ().
+    void
+    shp_all (double x, double y, std::vector<double> & N) const;
+
+    //! @brief Gradients in (x, y) of all the basis functions of the cell.
+
+    //! Same as `Nx[inode] = shg (x, y, 0, inode)` and
+    //! `Ny[inode] = shg (x, y, 1, inode)` for each inode, but each 1D
+    //! B-spline (and its derivative) is evaluated only once.
+    //! @param Nx output, x-derivatives, must have size nodes_per_cell ().
+    //! @param Ny output, y-derivatives, must have size nodes_per_cell ().
+    void
+    shg_all (double x, double y,
+             std::vector<double> & Nx, std::vector<double> & Ny) const;
+
     // neighbor_iterator
     // begin_neighbor_sweep ();
 
