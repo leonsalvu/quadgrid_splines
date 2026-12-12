@@ -7,10 +7,10 @@ close all;
 % -------------------------------------------------------------------------
 % Animated plot of the cubic B-spline dam-break run from CSV snapshots,
 % together with the analytical (Stoker) solution evaluated at each plotted time.
-% Snapshot files are expected as: nc_particles_<time>s.csv
+% Snapshot files are expected as: nc_particles_<time>ms.csv (time in integer milliseconds)
 % -------------------------------------------------------------------------
 
-folder1 = '/home/leonsalvu/Tesi/quadgrid_splines/main/';
+folder1 = './';
 
 pattern = 'nc_particles_*.csv';
 
@@ -61,7 +61,7 @@ cm=4.9911014676221037165279525400709;
 [pairTimes1, pairFiles1] = listSnapshotsByTime(folder1, pattern);
 
 if isempty(pairFiles1)
-	error('No snapshots found. Check folder1 and the file names (nc_particles_<time>s.csv).');
+	error('No snapshots found. Check folder1 and the file names (nc_particles_<time>ms.csv).');
 end
 
 pairSel = 1:frameStride:numel(pairFiles1);
@@ -202,7 +202,7 @@ function h = StokerDepth(x, t, hl, hr, x0, g, cm)
 	c0 = sqrt(g*hl);
 	if t <= 0
 		% The formula divides by t: at t = 0 use the initial step.
-		h = hl * (x <= x0);
+		h = hl * (x <= x0) + hr * (x > x0);
 		return;
     end
     
@@ -240,9 +240,10 @@ function [xyzh, time_s] = readSnapshotXYZH(filePath, opts, pointStride)
 end
 
 function time_s = parseSnapshotTime(fileName)
+	% The file name stores the time in milliseconds: convert it to seconds.
 	time_s = NaN;
-	tok = regexp(fileName, '^nc_particles_([0-9]*\.?[0-9]+)s\.csv$', 'tokens', 'once');
+	tok = regexp(fileName, '^nc_particles_([0-9]+)ms\.csv$', 'tokens', 'once');
 	if ~isempty(tok)
-		time_s = str2double(tok{1});
+		time_s = str2double(tok{1}) / 1000;
 	end
 end

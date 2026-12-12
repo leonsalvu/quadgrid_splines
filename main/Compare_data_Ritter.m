@@ -4,10 +4,10 @@ close all;
 % -------------------------------------------------------------------------
 % Animated plot of the cubic B-spline dam-break run from CSV snapshots,
 % together with the analytical (Ritter) solution evaluated at each plotted time.
-% Snapshot files are expected as: nc_particles_<time>s.csv
+% Snapshot files are expected as: nc_particles_<time>ms.csv (time in integer milliseconds)
 % -------------------------------------------------------------------------
 
-folder1 = '/home/leonsalvu/Tesi/quadgrid_splines/main';
+folder1 = './';
 
 pattern = 'nc_particles_*.csv';
 
@@ -18,7 +18,7 @@ pauseSeconds = 0.5;  % small pause for smoother visual evolution
 
 % Optional video recording
 saveVideo = false;
-videoName = 'dambreak_wet_wet_PIC_ppcx_10_2.mp4';
+videoName = 'dambreak_alpha1_ppc_3_15_25_hx4.mp4';
 videoFPS  = 0.9;
 videoSize = [1920 1080];  % [width height] in pixels for recorded frames
 
@@ -29,7 +29,7 @@ cacheFile        = 'dambreak_ritter_cache.mat';
 
 % Analytical (Ritter) dam-break solution, evaluated at the time of the run
 hl = 5;                    % [m] initial water height upstream of the dam
-x0 = 50;                   % [m] dam position
+x0 = 52;                   % [m] dam position
 L  = 100;                  % [m] domain length (the curve is drawn on [0, L])
 g  = 9.81;                 % [m/s^2] gravity
 nRitter = 250;             % number of points of the analytical curve
@@ -43,7 +43,7 @@ ritterY = 0;               % y-plane where the curve is drawn (inside ylim, in f
 [pairTimes1, pairFiles1] = listSnapshotsByTime(folder1, pattern);
 
 if isempty(pairFiles1)
-	error('No snapshots found. Check folder1 and the file names (nc_particles_<time>s.csv).');
+	error('No snapshots found. Check folder1 and the file names (nc_particles_<time>ms.csv).');
 end
 
 pairSel = 1:frameStride:numel(pairFiles1);
@@ -219,9 +219,10 @@ function [xyzh, time_s] = readSnapshotXYZH(filePath, opts, pointStride)
 end
 
 function time_s = parseSnapshotTime(fileName)
+	% The file name stores the time in milliseconds: convert it to seconds.
 	time_s = NaN;
-	tok = regexp(fileName, '^nc_particles_([0-9]*\.?[0-9]+)s\.csv$', 'tokens', 'once');
+	tok = regexp(fileName, '^nc_particles_([0-9]+)ms\.csv$', 'tokens', 'once');
 	if ~isempty(tok)
-		time_s = str2double(tok{1});
+		time_s = str2double(tok{1}) / 1000;
 	end
 end
