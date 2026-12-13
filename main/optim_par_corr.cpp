@@ -1,19 +1,21 @@
 
 /*
- Aggiornamento velocita' particelle con  FLIP/PIC:
+ Aggiornamento velocità particelle con blend FLIP/PIC:
    vpx = alpha*(vpx_old + dt*a) + (1-alpha)*v_grid
- La posizione e' advettata con la velocita' di griglia (PIC), piu' stabile.
+ La posizione è advettata con la stessa velocità (vpx, vpy) ottenuta dal blend.
  Occhio a non abbassare troppo alpha. Diventa molto dissipativo. Usalo con alpha = 0.95/0.96
 
- optim_par_corr_7: after the Lagrangian update Ap_L = Ap * exp(div(v) * dt)
- the particle depth is projected on the grid and blended with the
- Lagrangian one (height_from_grid_area):
-   hp_L = Mp / (rho * Ap_L)
-   hv_i = sum_p N_i(x_p) Mp / (rho * sum_p N_i(x_p) Ap_L),  hp_S = sum_i N_i(x_p) hv_i
-   hp   = beta * hp_L + (1 - beta) * hp_S,                   Ap   = Mp / (rho * hp)
- beta = 1: Lagrangian update only (as optim_par_corr); beta = 0: projection only.
- Previous version, kept commented (height_from_grid): no Lagrangian update,
+ Altezza delle particelle (height_from_grid): ricostruita dalla massa proiettata
+ sulla griglia, dopo l'aggiornamento delle posizioni:
    hv_i = sum_p N_i(x_p) Mp / (rho * M_i),   M_i = int N_i dA  (build_mass)
+   hp   = sum_i N_i(x_p) hv_i,               Ap  = Mp / (rho * hp)
+
+ Blend con l'altezza lagrangiana: disattivato (equivale a beta = 0). Il codice è
+ commentato e marcato con [BLEND]; per riattivarlo vanno decommentati tutti i
+ blocchi con questo marcatore:
+   hp   = beta * hp_L + (1 - beta) * hp_S,   hp_L = Mp / (rho * Ap)
+ con hp_S altezza proiettata (hp qui sopra), Ap aggiornata con exp(div(v) * dt)
+ e beta = h_blend_beta.
  */
 
 
@@ -150,7 +152,7 @@ cdf::timer::timer_t my_tymer{};
 
 int main ()
 {
-  const std::string filename="../data/mudflow/DATA.json";
+  const std::string filename="../data/dambreak/DATA.json";
   DATA data (filename.data());
 
   nlohmann::json j;
@@ -191,7 +193,7 @@ int main ()
 
   ptcls.init_particle_mesh ();
 
-  // M_i = int N_i dA, used to reconstruct the depth from the grid mass
+  // M_i = int N_i dA, usata in height_from_grid per ricavare l'altezza dalla massa sui nodi
   ptcls.build_mass ();
 
   // --- Azzeramento proprieta' di lavoro --------------------------------------
@@ -222,16 +224,18 @@ int main ()
 
   double fric_ang = 37.0 * M_PI / 180.;
   std::vector<double> norm_v (num_particles, 0.0);
-  std::vector<double> div_vp (num_particles, 0.0);
+  // [BLEND] divergenza della velocità, serve solo ad aggiornare Ap
+  // std::vector<double> div_vp (num_particles, 0.0);
 
   // Peso del blend FLIP/PIC: 1.0 = FLIP puro (poco dissipativo, piu' rumoroso),
   // 0.0 = PIC puro - occhio che è molto disspativo
-  const double flip_alpha = 0.95;
+  const double flip_alpha = 0.99;
   // const double flip_alpha2 = 0.5;
-  // Blend of the particle depth (height_from_grid and height_from_grid_area):
-  // 1.0 = Lagrangian update only (as optim_par_corr), 0.0 = projected depth only
-  const double h_blend_beta = 0 ;// se =1 non ho proiezione
-  std::vector<double> hp_lagr (num_particles, 0.0);  // Lagrangian depth, used by the blend
+  // [BLEND] peso del blend dell'altezza:
+  // 0.0 = solo altezza proiettata dalla griglia (equivale al codice attuale),
+  // 1.0 = solo altezza lagrangiana, nessuna proiezione
+  // const double h_blend_beta = 0.0;
+  // std::vector<double> hp_lagr (num_particles, 0.0);  // altezza lagrangiana
   const double cfl = 0.09;
   const double eps=1e-10;
 
@@ -257,9 +261,9 @@ int main ()
     // {"dZdy",     std::vector<double>(grid.num_global_nodes (), 0.0)},
     {"Ftot_vx",  std::vector<double>(grid.num_global_nodes (), 0.0)},
     {"Ftot_vy",  std::vector<double>(grid.num_global_nodes (), 0.0)},
-    {"HV",       std::vector<double>(grid.num_global_nodes (), 0.0)},
-    {"hv",       std::vector<double>(grid.num_global_nodes (), 0.0)},  // depth reconstructed on the grid
-    {"Av",       std::vector<double>(grid.num_global_nodes (), 0.0)},  // sum_p N_i(x_p) Ap
+   // {"HV",       std::vector<double>(grid.num_global_nodes (), 0.0)},
+    {"hv",       std::vector<double>(grid.num_global_nodes (), 0.0)},  // altezza ricostruita sui nodi
+    {"Av",       std::vector<double>(grid.num_global_nodes (), 0.0)},  // solo per height_from_grid_area
     {"FPxv",     std::vector<double>(grid.num_global_nodes (), 0.0)},
     {"FPyv",     std::vector<double>(grid.num_global_nodes (), 0.0)},
     {"vvxL",     std::vector<double>(grid.num_global_nodes (), 0.0)},
@@ -277,61 +281,62 @@ int main ()
   // vars["dZdx"] = data.dZdx;
   // vars["dZdy"] = data.dZdy;
 
-  // Depth from the grid mass, blended with the Lagrangian depth.
-  // Requires ptcl_to_grd up to date with the current positions (call
-  // init_particle_mesh first) and build_mass.
-  //   hp_L = Mp / (rho * Ap)        (Ap already updated with exp(div(v) dt))
-  //   hv_i = sum_p N_i(x_p) Mp / (rho * M_i),  hp_S = sum_i N_i(x_p) hv_i
-  //   hp   = beta * hp_L + (1 - beta) * hp_S,  Ap = Mp / (rho * hp)
-  // beta = 0: projected depth only. Since hp_S depends only on the positions,
-  // for 0 < beta < 1 the blend relaxes hp towards hp_S with time constant
-  // tau = beta * dt / (1 - beta): it filters the fast oscillations of hp_S,
-  // not its slow value.
+  // Altezza delle particelle dalla massa sui nodi (versione in uso).
+  // Richiede build_mass e ptcl_to_grd aggiornata alle posizioni correnti
+  // (chiamare prima init_particle_mesh).
+  //   hv_i = sum_p N_i(x_p) Mp / (rho * M_i)
+  //   hp   = sum_i N_i(x_p) hv_i,   Ap = Mp / (rho * hp)
+  // hp dipende solo da masse e posizioni; il valore di Ap in ingresso non conta
+  // e viene sovrascritto. Ap serve all'attrito (passo 2).
+  // [BLEND] hp = beta * hp_L + (1 - beta) * hp_S. Con 0 < beta < 1 hp rilassa
+  // verso hp_S con costante di tempo tau = beta * dt / (1 - beta): filtra le
+  // oscillazioni veloci di hp_S, non il suo valore lento.
   auto height_from_grid = [&] () {
     auto & Ap = ptcls.dprops.at ("Ap");
     auto & hp = ptcls.dprops.at ("hp");
     auto & Mp = ptcls.dprops.at ("Mp");
 
-    // Lagrangian depth, from the area updated with div(v)
-    transform (policy, Mp.begin (), Mp.end (), Ap.begin (), hp_lagr.begin (),
-               [&] (double m, double a) { return m / (data.rho * a); });
+    // [BLEND] altezza lagrangiana, dall'area aggiornata con div(v)
+    // transform (policy, Mp.begin (), Mp.end (), Ap.begin (), hp_lagr.begin (),
+    //            [&] (double m, double a) { return m / (data.rho * a); });
 
-    // projected depth hp_S, stored in hp
+    // altezza proiettata, salvata in hp
     vars["hv"].assign (vars["hv"].size (), 0.0);
-    ptcls.p2g (vars, {"Mp"}, {"hv"}, true);  // apply_mass = true divides by M_i
+    ptcls.p2g (vars, {"Mp"}, {"hv"}, true);  // apply_mass = true divide per M_i
     transform (policy, vars["hv"].begin (), vars["hv"].end (), vars["hv"].begin (),
                [&] (double m) { return m / data.rho; });
 
-    hp.assign (ptcls.num_particles, 0.0);  // g2p accumulates
+    hp.assign (ptcls.num_particles, 0.0);  // g2p accumula
     ptcls.g2p (vars, {"hv"}, {"hp"});
 
-    // blend, then keep Ap consistent with hp (Vp = Mp / rho stays constant)
+    // Ap coerente con hp (Vp = Mp / rho resta costante)
     range<idx_t> rng_p (0, ptcls.num_particles);
     for_each (policy, rng_p.begin (), rng_p.end (), [&] (idx_t ip) {
-      hp[ip] = h_blend_beta * hp_lagr[ip] + (1.0 - h_blend_beta) * hp[ip];
+      // [BLEND]
+      // hp[ip] = h_blend_beta * hp_lagr[ip] + (1.0 - h_blend_beta) * hp[ip];
       Ap[ip] = Mp[ip] / (data.rho * hp[ip]);
     });
   };
 
-  // Alternative: same particle quadrature in numerator and denominator,
-  // blended with the Lagrangian depth.
-  //   hp_L = Mp / (rho * Ap)
-  //   hv_i = sum_p N_i(x_p) Mp / (rho * sum_p N_i(x_p) Ap),  hp_S = sum_i N_i(x_p) hv_i
-  //   hp   = beta * hp_L + (1 - beta) * hp_S,                 Ap   = Mp / (rho * hp)
-  // hv_i is an average of the particle depths Mp/(rho Ap) weighted with N_i Ap:
-  // exact for a uniform depth, also on the boundary dofs. Ap must already
-  // contain the compression of the step (Lagrangian update), otherwise the
-  // depth never changes. Requires ptcl_to_grd up to date.
+  // NON USATA: alternativa a height_from_grid, con la stessa quadratura sulle
+  // particelle a numeratore e denominatore.
+  //   hv_i = sum_p N_i(x_p) Mp / (rho * sum_p N_i(x_p) Ap)
+  //   hp   = sum_i N_i(x_p) hv_i,   Ap = Mp / (rho * hp)
+  // hv_i è una media delle altezze Mp/(rho Ap) pesata con N_i Ap: esatta per
+  // altezza uniforme, anche sui dof di bordo. Richiede ptcl_to_grd aggiornata.
+  // ATTENZIONE: per usarla, anche senza blend, va riattivato l'aggiornamento
+  // lagrangiano di Ap al passo (7) (div_vp, exp, clamp). Senza, Ap non contiene
+  // la compressione del passo e l'altezza non segue il moto.
   auto height_from_grid_area = [&] () {
     auto & Ap = ptcls.dprops.at ("Ap");
     auto & hp = ptcls.dprops.at ("hp");
     auto & Mp = ptcls.dprops.at ("Mp");
 
-    // Lagrangian depth, from the area updated with div(v)
-    transform (policy, Mp.begin (), Mp.end (), Ap.begin (), hp_lagr.begin (),
-               [&] (double m, double a) { return m / (data.rho * a); });
+    // [BLEND] altezza lagrangiana, dall'area aggiornata con div(v)
+    // transform (policy, Mp.begin (), Mp.end (), Ap.begin (), hp_lagr.begin (),
+    //            [&] (double m, double a) { return m / (data.rho * a); });
 
-    // projected depth hp_S, stored in hp
+    // altezza proiettata, salvata in hp
     vars["hv"].assign (vars["hv"].size (), 0.0);
     vars["Av"].assign (vars["Av"].size (), 0.0);
     ptcls.p2g (vars, {"Mp", "Ap"}, {"hv", "Av"});
@@ -339,18 +344,20 @@ int main ()
                vars["hv"].begin (),
                [&] (double m, double a) { return a > eps ? m / (data.rho * a) : 0.0; });
 
-    hp.assign (ptcls.num_particles, 0.0);  // g2p accumulates
+    hp.assign (ptcls.num_particles, 0.0);  // g2p accumula
     ptcls.g2p (vars, {"hv"}, {"hp"});
 
-    // blend, then keep Ap consistent with hp (Vp = Mp / rho stays constant)
+    // Ap coerente con hp (Vp = Mp / rho resta costante)
     range<idx_t> rng_p (0, ptcls.num_particles);
     for_each (policy, rng_p.begin (), rng_p.end (), [&] (idx_t ip) {
-      hp[ip] = h_blend_beta * hp_lagr[ip] + (1.0 - h_blend_beta) * hp[ip];
+      // [BLEND]
+      // hp[ip] = h_blend_beta * hp_lagr[ip] + (1.0 - h_blend_beta) * hp[ip];
       Ap[ip] = Mp[ip] / (data.rho * hp[ip]);
     });
   };
 
-  // initial depth: same reconstruction, so that the first force uses it too
+  // Altezza iniziale: disattivata, la prima forza usa hp letta da DATA.json.
+  // Da attivare per usare anche al primo passo l'altezza ricostruita.
   // height_from_grid ();
 
   //my_tymer.tic ("g2p");
@@ -453,6 +460,8 @@ std::cout<<"iteraz: "<<it<<", num_dof_y  "<<grid.num_dof_y()<<" num_dof_x: "<<gr
       //my_tymer.toc ("save csv");
 
       // (0) CONNETTIVITA' ------------------------------------------------------
+      // Già aggiornata: init_particle_mesh è chiamata prima del ciclo e poi al
+      // passo (7), dopo lo spostamento delle particelle.
       //my_tymer.tic ("reorder");
       // ptcls.init_particle_mesh ();
       //my_tymer.toc ("reorder");
@@ -548,6 +557,7 @@ std::cout<<"iteraz: "<<it<<", num_dof_y  "<<grid.num_dof_y()<<" num_dof_x: "<<gr
       //
       //   Blend FLIP/PIC
       //   NB: NON si azzerano vpx/vpy (servono come velocita' "vecchia" FLIP).
+      //   vpxL/vpyL = velocità di griglia interpolata sulle particelle (PIC).
 
       //my_tymer.tic ("step 6");
       ptcls.dprops.at("apx").assign (ptcls.num_particles, 0.0);
@@ -567,7 +577,8 @@ std::cout<<"iteraz: "<<it<<", num_dof_y  "<<grid.num_dof_y()<<" num_dof_x: "<<gr
       ptcls.g2p (vars, {"avx","avy","vvx","vvy"}, {"apx","apy","vpxL","vpyL"});
       //my_tymer.toc ("g2p");
 
-      // Inserita anche questa proiezione qui, prima che siano aggiornate le posizioni delle particelle
+      // Gradiente di velocità, calcolato prima di aggiornare le posizioni delle particelle.
+      // Usato nei termini di Bingham di stress_tensor_t (passo 8) e in div_vp ([BLEND], passo 7).
       //my_tymer.tic ("g2pd");
       ptcls.g2pd (vars, {"vvx","vvy"}, {"vpx_dx","vpy_dx"}, {"vpx_dy","vpy_dy"});
       //my_tymer.toc ("g2pd");
@@ -599,7 +610,7 @@ std::cout<<"iteraz: "<<it<<", num_dof_y  "<<grid.num_dof_y()<<" num_dof_x: "<<gr
 
 
 
-      // posizione: advezione con la velocita' di griglia (PIC)
+      // posizione: advezione con la velocità del blend FLIP/PIC (vpx, vpy)
       transform (policy, ptcls.x.begin (), ptcls.x.end (), ptcls.dprops["vpx"].begin (),
                  ptcls.x.begin (), [=] (double x, double v) { return x + dt * v; });
       transform (policy, ptcls.y.begin (), ptcls.y.end (), ptcls.dprops["vpy"].begin (),
@@ -614,7 +625,7 @@ std::cout<<"iteraz: "<<it<<", num_dof_y  "<<grid.num_dof_y()<<" num_dof_x: "<<gr
       }
       //my_tymer.toc ("step 6b");
 
-      // (7) ALTEZZA DA DIVERGENZA DI VELOCITA' --------------------------------
+      // (7) ALTEZZA DALLA MASSA SULLA GRIGLIA ---------------------------------
       
 
     //  std::vector<double> & a1=vars["vvx"];
@@ -641,16 +652,14 @@ std::cout<<"iteraz: "<<it<<", num_dof_y  "<<grid.num_dof_y()<<" num_dof_x: "<<gr
 
 
       //my_tymer.tic ("step 7");
-      // optim_par_corr_7, current version:
-      //   1. Lagrangian update Ap <- Ap * exp(div(v) dt)   (as in optim_par_corr)
-      //   2. projection of the depth and blend with the Lagrangian depth,
-      //      Ap = Mp / (rho hp)                            (height_from_grid_area)
-      // Previous version (kept for comparison):
-      //   height_from_grid: no Lagrangian update, grid mass divided by M_i.
+      //   1. connettività alle nuove posizioni (init_particle_mesh)
+      //   2. altezza dalla massa sui nodi e Ap = Mp / (rho hp) (height_from_grid)
+      // Prima del punto 1 c'era l'aggiornamento lagrangiano di Ap (div_vp, exp,
+      // clamp), ora commentato: serve solo al blend e a height_from_grid_area.
 
-      // div(v) = dvx/dx + dvy/dy
-      transform (policy, ptcls.dprops["vpx_dx"].begin (), ptcls.dprops["vpx_dx"].end (),
-                 ptcls.dprops["vpy_dy"].begin (), div_vp.begin (), std::plus<double> ());
+      // [BLEND] div(v) = dvx/dx + dvy/dy
+      // transform (policy, ptcls.dprops["vpx_dx"].begin (), ptcls.dprops["vpx_dx"].end (),
+      //            ptcls.dprops["vpy_dy"].begin (), div_vp.begin (), std::plus<double> ());
 
 
       // for (auto it=div_vp.begin(); it!=div_vp.end();++it){
@@ -668,10 +677,10 @@ std::cout<<"iteraz: "<<it<<", num_dof_y  "<<grid.num_dof_y()<<" num_dof_x: "<<gr
       // }
       // std::cout<<b.size()<<std::endl;
 
-      // Aggiornamento area: Ap <- Ap * exp(div * dt)
-      transform (policy, ptcls.dprops["Ap"].begin(), ptcls.dprops["Ap"].end(),
-                 div_vp.begin(), ptcls.dprops["Ap"].begin(),
-                 [dt](double a, double d) { return a * std::exp(d * dt); });
+      // [BLEND] aggiornamento area: Ap <- Ap * exp(div * dt)
+      // transform (policy, ptcls.dprops["Ap"].begin(), ptcls.dprops["Ap"].end(),
+      //            div_vp.begin(), ptcls.dprops["Ap"].begin(),
+      //            [dt](double a, double d) { return a * std::exp(d * dt); });
 
 // std::vector<double> const & c=ptcls.dprops["Ap"];
 //       for (idx_t i=0;i<400;++i){
@@ -680,23 +689,23 @@ std::cout<<"iteraz: "<<it<<", num_dof_y  "<<grid.num_dof_y()<<" num_dof_x: "<<gr
 //       std::cout<<c.size()<<std::endl;
 
 
-      // Clamp di Ap a un minimo fisico
-      const double Ap0 = 3e-5;
-      transform (policy, ptcls.dprops["Ap"].begin(), ptcls.dprops["Ap"].end(),
-                 ptcls.dprops["Ap"].begin(),
-                 [Ap0](double a) { return std::max(a, Ap0); });
+      // [BLEND] clamp di Ap a un minimo fisico. Agisce solo su hp_L, non sulla Ap
+      // finale, ricalcolata in height_from_grid
+      // const double Ap0 = 3e-5;
+      // transform (policy, ptcls.dprops["Ap"].begin(), ptcls.dprops["Ap"].end(),
+      //            ptcls.dprops["Ap"].begin(),
+      //            [Ap0](double a) { return std::max(a, Ap0); });
 
-      // hp = Mp / (rho * Ap): now done inside height_from_grid_area, after
-      // the reconstruction
+      // hp = Mp / (rho * Ap): versione solo lagrangiana, sostituita da height_from_grid
       // transform (policy, ptcls.dprops["Mp"].begin(), ptcls.dprops["Mp"].end(),
       //            ptcls.dprops["Ap"].begin(), ptcls.dprops["hp"].begin(),
       //            [&](double m, double a) { return m / (data.rho * a); });
 
-      // Depth reconstruction at the new positions: the particles moved in
-      // step (6), so the connectivity is rebuilt first.
+      // Altezza ricostruita alle nuove posizioni: le particelle si sono mosse
+      // al passo (6), quindi prima si ricostruisce la connettività.
       ptcls.init_particle_mesh ();
       //height_from_grid_area ();
-      height_from_grid ();  // grid mass / M_i, blended with the Lagrangian depth
+      height_from_grid ();  // massa sui nodi / (rho * M_i), riportata sulle particelle
 
       // quantita' di moto particelle aggiornata
       transform (policy, ptcls.dprops["vpx"].begin (), ptcls.dprops["vpx"].end (),
@@ -735,7 +744,7 @@ std::cout<<"iteraz: "<<it<<", num_dof_y  "<<grid.num_dof_y()<<" num_dof_x: "<<gr
       //my_tymer.toc ("step 8b");
 
       //my_tymer.tic ("p2g");
-      ptcls.p2g (vars, std::vector<std::string>{"hp"}, std::vector<std::string>{"HV"});
+      //ptcls.p2g (vars, std::vector<std::string>{"hp"}, std::vector<std::string>{"HV"});
       //my_tymer.toc ("p2g");
 
       t += dt;
