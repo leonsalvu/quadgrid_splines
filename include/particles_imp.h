@@ -39,7 +39,7 @@ particles_t::p2g
   std::vector<idx_t> inode_glob (nodes_per_cell);  // global indices of the cell nodes
 
   for (idx_t ip = 0; ip < this->num_particles; ++ip) {
-    auto icell = grid[ptcl_to_grd[ip]];
+    const auto & icell = grid[ptcl_to_grd[ip]];
     icell.shp_all (x[ip], y[ip], N);
     icell.gt_all (inode_glob);
 
@@ -108,7 +108,7 @@ particles_t::p2gd
   std::vector<idx_t> inode_glob (nodes_per_cell);  // global indices of the cell nodes
 
   for (idx_t ip = 0; ip < this->num_particles; ++ip) {
-    auto icell = grid[ptcl_to_grd[ip]];
+    const auto & icell = grid[ptcl_to_grd[ip]];
     icell.shg_all (x[ip], y[ip], Nx, Ny);
     icell.gt_all (inode_glob);
 
@@ -218,7 +218,7 @@ particles_t::g2p
   std::vector<idx_t> inode_glob (nodes_per_cell);  // global indices of the cell nodes
 
   for (idx_t ip = 0; ip < this->num_particles; ++ip) {
-    auto icell = grid[ptcl_to_grd[ip]];
+    const auto & icell = grid[ptcl_to_grd[ip]];
     icell.shp_all (x[ip], y[ip], N);
     icell.gt_all (inode_glob);
 
@@ -334,7 +334,7 @@ particles_t::g2pd
   std::vector<idx_t> inode_glob (nodes_per_cell);  // global indices of the cell nodes
 
   for (idx_t ip = 0; ip < this->num_particles; ++ip) {
-    auto icell = grid[ptcl_to_grd[ip]];
+    const auto & icell = grid[ptcl_to_grd[ip]];
     icell.shg_all (x[ip], y[ip], Nx, Ny);
     icell.gt_all (inode_glob);
 
