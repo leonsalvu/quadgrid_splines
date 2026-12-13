@@ -27,12 +27,13 @@ particles_t::p2g
   const std::size_t nvars = std::size (gvarnames);
   const idx_t nodes_per_cell = grid.nodes_per_cell ();
 
-  // Fields to be mapped, looked up by name only once
-  std::vector<std::vector<double> *> gvar (nvars);
-  std::vector<std::vector<double> const *> dprop (nvars);
+  // Pointers to the fields to be mapped: the lookup by name in the maps is slow,
+  // so it is done here once and not for each particle
+  std::vector<std::vector<double> *> gvar_ptrs (nvars);
+  std::vector<std::vector<double> const *> dprop_ptrs (nvars);
   for (std::size_t ivar = 0; ivar < nvars; ++ivar) {
-    gvar[ivar] = &vars.at (getkey (gvarnames, ivar));
-    dprop[ivar] = &dprops.at (getkey (pvarnames, ivar));
+    gvar_ptrs[ivar] = &vars.at (getkey (gvarnames, ivar));
+    dprop_ptrs[ivar] = &dprops.at (getkey (pvarnames, ivar));
   }
 
   std::vector<double> N (nodes_per_cell);    // basis functions in the particle position
@@ -45,10 +46,10 @@ particles_t::p2g
 
     // N and inode_glob do not depend on the field
     for (std::size_t ivar = 0; ivar < nvars; ++ivar) {
-      auto & gv = *gvar[ivar];
-      const double pv = (*dprop[ivar])[ip];
+      auto & gvar = *gvar_ptrs[ivar];
+      auto const & dprop = *dprop_ptrs[ivar];
       for (idx_t inode = 0; inode < nodes_per_cell; ++inode)
-        gv[inode_glob[inode]] += N[inode] * pv;
+        gvar[inode_glob[inode]] += N[inode] * dprop[ip];
     }
   }
 
@@ -94,13 +95,14 @@ particles_t::p2gd
   const std::size_t nvars = std::size (gvarnames);
   const idx_t nodes_per_cell = grid.nodes_per_cell ();
 
-  // Fields to be mapped, looked up by name only once
-  std::vector<std::vector<double> *> gvar (nvars);
-  std::vector<std::vector<double> const *> dpropx (nvars), dpropy (nvars);
+  // Pointers to the fields to be mapped: the lookup by name in the maps is slow,
+  // so it is done here once and not for each particle
+  std::vector<std::vector<double> *> gvar_ptrs (nvars);
+  std::vector<std::vector<double> const *> dpropx_ptrs (nvars), dpropy_ptrs (nvars);
   for (std::size_t ivar = 0; ivar < nvars; ++ivar) {
-    gvar[ivar] = &vars.at (getkey (gvarnames, ivar));
-    dpropx[ivar] = &dprops.at (getkey (pxvarnames, ivar));
-    dpropy[ivar] = &dprops.at (getkey (pyvarnames, ivar));
+    gvar_ptrs[ivar] = &vars.at (getkey (gvarnames, ivar));
+    dpropx_ptrs[ivar] = &dprops.at (getkey (pxvarnames, ivar));
+    dpropy_ptrs[ivar] = &dprops.at (getkey (pyvarnames, ivar));
   }
   auto const & dproparea = dprops.at (area);
 
@@ -113,11 +115,11 @@ particles_t::p2gd
     icell.gt_all (inode_glob);
 
     for (std::size_t ivar = 0; ivar < nvars; ++ivar) {
-      auto & gv = *gvar[ivar];
-      const double pvx = (*dpropx[ivar])[ip];
-      const double pvy = (*dpropy[ivar])[ip];
+      auto & gvar = *gvar_ptrs[ivar];
+      auto const & dpropx = *dpropx_ptrs[ivar];
+      auto const & dpropy = *dpropy_ptrs[ivar];
       for (idx_t inode = 0; inode < nodes_per_cell; ++inode)
-        gv[inode_glob[inode]] += (Nx[inode] * pvx + Ny[inode] * pvy) * dproparea[ip];
+        gvar[inode_glob[inode]] += (Nx[inode] * dpropx[ip] + Ny[inode] * dpropy[ip]) * dproparea[ip];
     }
   }
 
@@ -206,12 +208,13 @@ particles_t::g2p
   const std::size_t nvars = std::size (gvarnames);
   const idx_t nodes_per_cell = grid.nodes_per_cell ();
 
-  // Fields to be mapped, looked up by name only once
-  std::vector<std::vector<double> const *> gvar (nvars);
-  std::vector<std::vector<double> *> dprop (nvars);
+  // Pointers to the fields to be mapped: the lookup by name in the maps is slow,
+  // so it is done here once and not for each particle
+  std::vector<std::vector<double> const *> gvar_ptrs (nvars);
+  std::vector<std::vector<double> *> dprop_ptrs (nvars);
   for (std::size_t ivar = 0; ivar < nvars; ++ivar) {
-    gvar[ivar] = &vars.at (getkey (gvarnames, ivar));
-    dprop[ivar] = &dprops.at (getkey (pvarnames, ivar));
+    gvar_ptrs[ivar] = &vars.at (getkey (gvarnames, ivar));
+    dprop_ptrs[ivar] = &dprops.at (getkey (pvarnames, ivar));
   }
 
   std::vector<double> N (nodes_per_cell);    // basis functions in the particle position
@@ -227,11 +230,10 @@ particles_t::g2p
         N[inode] *= M[inode_glob[inode]];
 
     for (std::size_t ivar = 0; ivar < nvars; ++ivar) {
-      auto const & gv = *gvar[ivar];
-      double pv = (*dprop[ivar])[ip];  // g2p accumulates on the current value
+      auto const & gvar = *gvar_ptrs[ivar];
+      auto & dprop = *dprop_ptrs[ivar];
       for (idx_t inode = 0; inode < nodes_per_cell; ++inode)
-        pv += N[inode] * gv[inode_glob[inode]];
-      (*dprop[ivar])[ip] = pv;
+        dprop[ip] += N[inode] * gvar[inode_glob[inode]];
     }
   }
 
@@ -321,13 +323,14 @@ particles_t::g2pd
   const std::size_t nvars = std::size (gvarnames);
   const idx_t nodes_per_cell = grid.nodes_per_cell ();
 
-  // Fields to be mapped, looked up by name only once
-  std::vector<std::vector<double> const *> gvar (nvars);
-  std::vector<std::vector<double> *> dpropx (nvars), dpropy (nvars);
+  // Pointers to the fields to be mapped: the lookup by name in the maps is slow,
+  // so it is done here once and not for each particle
+  std::vector<std::vector<double> const *> gvar_ptrs (nvars);
+  std::vector<std::vector<double> *> dpropx_ptrs (nvars), dpropy_ptrs (nvars);
   for (std::size_t ivar = 0; ivar < nvars; ++ivar) {
-    gvar[ivar] = &vars.at (getkey (gvarnames, ivar));
-    dpropx[ivar] = &dprops.at (getkey (pxvarnames, ivar));
-    dpropy[ivar] = &dprops.at (getkey (pyvarnames, ivar));
+    gvar_ptrs[ivar] = &vars.at (getkey (gvarnames, ivar));
+    dpropx_ptrs[ivar] = &dprops.at (getkey (pxvarnames, ivar));
+    dpropy_ptrs[ivar] = &dprops.at (getkey (pyvarnames, ivar));
   }
 
   std::vector<double> Nx (nodes_per_cell), Ny (nodes_per_cell);  // basis function gradients in the particle position
@@ -345,15 +348,13 @@ particles_t::g2pd
       }
 
     for (std::size_t ivar = 0; ivar < nvars; ++ivar) {
-      auto const & gv = *gvar[ivar];
-      double pvx = (*dpropx[ivar])[ip];  // g2pd accumulates on the current values
-      double pvy = (*dpropy[ivar])[ip];
+      auto const & gvar = *gvar_ptrs[ivar];
+      auto & dpropx = *dpropx_ptrs[ivar];
+      auto & dpropy = *dpropy_ptrs[ivar];
       for (idx_t inode = 0; inode < nodes_per_cell; ++inode) {
-        pvx += Nx[inode] * gv[inode_glob[inode]];
-        pvy += Ny[inode] * gv[inode_glob[inode]];
+        dpropx[ip] += Nx[inode] * gvar[inode_glob[inode]];
+        dpropy[ip] += Ny[inode] * gvar[inode_glob[inode]];
       }
-      (*dpropx[ivar])[ip] = pvx;
-      (*dpropy[ivar])[ip] = pvy;
     }
   }
 
